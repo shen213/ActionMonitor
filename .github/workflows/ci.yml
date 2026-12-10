@@ -1,0 +1,46 @@
+name: macOS build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ActionMonitor source
+      - name: Test, package and verify
+        working-directory: ActionMonitor source
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift --version
+          swift test
+          scripts/build-app.sh --arch universal
+
+          app=dist/ActionMonitor.app
+          exe="$app/Contents/MacOS/ActionMonitor"
+          plist="$app/Contents/Info.plist"
+          xcrun lipo "$exe" -verify_arch arm64 x86_64
+          codesign --verify --strict --all-architectures --verbose=2 "$app"
+          plutil -lint "$plist"
+          check() { test "$(/usr/libexec/PlistBuddy -c "Print :$1" "$plist")" = "$2"; }
+          check CFBundleIdentifier com.actionmonitor.app
+          check CFBundleExecutable ActionMonitor
+          check CFBundleName ActionMonitor
+          check LSMinimumSystemVersion 13.0
+          check CFBundleIconFile AppIcon
+          check LSUIElement true
+          check NSHighResolutionCapable true
+          test -s "$app/Contents/Resources/AppIcon.icns"
+          "$exe" --probe | tee "$RUNNER_TEMP/actionmonitor-probe.txt"
+          grep -Fq "login-item settings: available (bundle=com.actionmonitor.app," "$RUNNER_TEMP/actionmonitor-probe.txt"
+          scripts/build-dmg.sh
+
+      - name: Upload universal disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: ActionMonitor-universal
+          path: ActionMonitor source/dist/ActionMonitor-universal.dmg
+          if-no-files-found: error
