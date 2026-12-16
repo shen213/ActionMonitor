@@ -29,6 +29,8 @@ struct MonitorPanel: View {
     @ObservedObject var login: LoginItemModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.colorScheme) private var scheme
+
     private var lang: AppLanguage { model.language }
     private var thermal: ThermalLevel { model.frame?.thermal ?? .unknown }
     private var topologyLabel: String {
@@ -87,13 +89,16 @@ struct MonitorPanel: View {
     }
 
     private var cpuCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let load = MetricLoad.evaluate(.cpu, model.frame?.cpu?.totalPercent)
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
                 Text(lang.text(.cpuUsage)).font(.headline)
                 Spacer()
                 Text(display(model.frame?.cpu?.totalPercent) + "%").font(.system(size: 26, weight: .medium))
+                    .foregroundStyle(load.color(in: scheme))
             }
-            CPUHistory(history: model.history)
+            CPUHistory(history: model.history, intensity: load.intensity)
+                .foregroundStyle(load.color(in: scheme, normal: .blue))
                 .accessibilityLabel(lang.text(.history)).frame(height: 43)
             if model.topology.groups != nil {
                 HStack(spacing: 14) {
@@ -102,15 +107,17 @@ struct MonitorPanel: View {
                     groupBar("Efficiency", model.frame?.cpu?.efficiencyPercent, .teal)
                 }
             }
-        }.panelCard()
+        }.panelCard(load)
     }
 
-    private func groupBar(_ name: String, _ percent: Double?, _ color: Color) -> some View {
-        VStack(spacing: 3) {
+    private func groupBar(_ name: String, _ percent: Double?, _ base: Color) -> some View {
+        let load = MetricLoad.evaluate(.cpu, percent)
+        let color = load.color(in: scheme, normal: base)
+        return VStack(spacing: 3) {
             HStack {
                 Text(lang.coreName(name))
                 Spacer()
-                Text(display(percent, digits: 0) + "%")
+                Text(display(percent, digits: 0) + "%").foregroundStyle(load.color(in: scheme, normal: .secondary))
             }.font(.caption2).foregroundStyle(.secondary)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
@@ -118,25 +125,26 @@ struct MonitorPanel: View {
                     Capsule().fill(color).frame(width: proxy.size.width * (percent ?? 0) / 100)
                 }
             }.frame(height: 3)
-        }
+        }.animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: load)
     }
 
     private var memoryCard: some View {
         let memory = model.frame?.memory
         let percent = memory?.usagePercent ?? 0
-        let color: Color = percent >= 90 ? .red : (percent >= 80 ? .orange : .teal)
+        let load = MetricLoad.memory(memory?.usagePercent, pressureLevel: memory?.pressureLevel)
+        let color = load.color(in: scheme, normal: .teal)
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(lang.text(.memory)).font(.headline)
                 Spacer()
-                Text(display(memory?.usagePercent) + "%").foregroundStyle(.secondary)
+                Text(display(memory?.usagePercent) + "%").foregroundStyle(load.color(in: scheme))
             }
             Text("\(memoryGB(memory?.usedBytes)) / \(memoryGB(memory?.totalBytes)) GB")
-                .font(.system(size: 22, weight: .medium))
+                .font(.system(size: 22, weight: .medium)).foregroundStyle(load.color(in: scheme))
             ProgressView(value: percent, total: 100).tint(color)
                 .accessibilityLabel(lang.text(.memoryPercent))
             Text(lang.text(.available, memoryGB(memory?.availableBytes))).font(.caption).foregroundStyle(.secondary)
-        }.panelCard()
+        }.panelCard(load)
         .help(memory.map {
             "\(lang.text(.appMemory)) \(memoryGB($0.appBytes)) GB · \(lang.text(.wired)) \(memoryGB($0.wiredBytes)) GB · \(lang.text(.compressed)) \(memoryGB($0.compressedBytes)) GB"
         } ?? lang.text(.unavailable))
@@ -144,10 +152,11 @@ struct MonitorPanel: View {
 
     private var temperatureCard: some View {
         let reading = model.frame?.temperature
+        let load = MetricLoad.temperature(reading?.celsius, thermal: thermal)
         return HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Circle().fill(reading == nil ? .secondary : thermal.color).frame(width: 7, height: 7)
+                    Circle().fill(load.color(in: scheme, normal: reading == nil ? .secondary : .green)).frame(width: 7, height: 7)
                     Text(lang.text(.cpuTemp)).font(.headline)
                 }
                 if reading == nil {
@@ -155,43 +164,52 @@ struct MonitorPanel: View {
                 }
             }
             Spacer()
-            Text(display(reading?.celsius) + " °C").font(.system(size: 23, weight: .medium))
-        }.panelCard()
+            Text(display(reading?.celsius) + " °C").font(.system(size: 23, weight: .medium)).foregroundStyle(load.color(in: scheme))
+        }.panelCard(load)
     }
 
     private var powerCard: some View {
         let power = model.frame?.power
+        let cpu = MetricLoad.evaluate(.cpuPower, power?.cpuWatts)
+        let gpuLoad = MetricLoad.evaluate(.gpuPower, power?.gpuWatts)
+        let systemLoad = MetricLoad.evaluate(.systemPower, power?.systemWatts)
+        let battery = MetricLoad.battery(power?.batteryPercent, state: power?.batteryState)
         return VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
                 Text(lang.text(.power)).font(.headline)
                 Spacer()
                 if let gpu = power?.gpuWatts {
-                    Text("GPU \(display(gpu, digits: 2)) W").font(.caption).foregroundStyle(.secondary)
+                    Text("GPU \(display(gpu, digits: 2)) W").font(.caption)
+                        .foregroundStyle(gpuLoad.color(in: scheme, normal: .secondary))
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: gpuLoad)
                 }
             }
             HStack(alignment: .top, spacing: 8) {
-                wattsColumn("CPU", power?.cpuWatts)
+                wattsColumn("CPU", power?.cpuWatts, cpu)
                 if let system = power?.systemWatts {
                     Divider()
-                    wattsColumn(lang.text(.system), system)
+                    wattsColumn(lang.text(.system), system, systemLoad)
                 }
                 Divider()
-                wattsColumn(lang.text(.battery), power?.batteryWatts)
+                wattsColumn(lang.text(.battery), power?.batteryWatts, battery)
             }.fixedSize(horizontal: false, vertical: true)
             if let power, power.batteryState != nil || power.batteryPercent != nil {
                 HStack(spacing: 5) {
                     Image(systemName: "battery.75")
                     Text(batteryLabel(power.batteryState))
                     if let percent = power.batteryPercent { Text(display(percent, digits: 0) + "%") }
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.caption).foregroundStyle(battery.color(in: scheme, normal: .secondary))
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: battery)
             }
-        }.panelCard()
+        }.panelCard(max(cpu, gpuLoad, systemLoad))
     }
 
-    private func wattsColumn(_ label: String, _ value: Double?) -> some View {
+    private func wattsColumn(_ label: String, _ value: Double?, _ load: MetricLoad) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(display(value, digits: 2) + " W").font(.body.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(load.color(in: scheme))
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: load)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -206,17 +224,48 @@ struct MonitorPanel: View {
     }
 }
 
-private extension View {
-    func panelCard() -> some View {
-        padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary))
+private extension MetricLoad {
+    func color(in scheme: ColorScheme, normal: Color = .primary) -> Color {
+        let hue: Double
+        switch severity {
+        case .normal: return normal
+        case .moderate: hue = 0.115
+        case .high: hue = 0.065
+        case .critical: hue = 0.002
+        }
+        // Dark surfaces need lighter foregrounds as the card tint grows stronger.
+        let dark = scheme == .dark
+        return Color(hue: hue, saturation: (dark ? 0.53 : 0.85) + 0.14 * intensity,
+                     brightness: dark ? 0.98 : 0.58 - 0.10 * intensity)
     }
+}
+
+private struct PanelCard: ViewModifier {
+    let load: MetricLoad
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 9)
+        let ink = load.color(in: scheme)
+        let strength = load.severity == .normal ? 0 : load.intensity
+        content.padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: shape)
+            .background(ink.opacity(strength * 0.40), in: shape)
+            .overlay(shape.strokeBorder(.quaternary))
+            .overlay(shape.strokeBorder(ink.opacity(strength * 0.80)))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: load)
+    }
+}
+
+private extension View {
+    func panelCard(_ load: MetricLoad = .normal) -> some View { modifier(PanelCard(load: load)) }
 }
 
 private struct CPUHistory: View {
     let history: RingBuffer<Double?>
+    let intensity: Double
 
     var body: some View {
         Canvas { context, size in
@@ -237,11 +286,13 @@ private struct CPUHistory: View {
                 area.addLine(to: CGPoint(x: last.x, y: bottom))
                 area.addLine(to: CGPoint(x: first.x, y: bottom))
                 area.closeSubpath()
-                context.fill(area, with: .color(.blue.opacity(0.12)))
-                context.stroke(line, with: .color(.blue), lineWidth: 1.6)
+                var fillContext = context
+                fillContext.opacity = 0.10 + intensity * 0.20
+                fillContext.fill(area, with: .foreground)
+                context.stroke(line, with: .foreground, lineWidth: 1.6)
                 if points.count == 1 {
                     context.fill(Path(ellipseIn: CGRect(x: first.x - 1.5, y: first.y - 1.5, width: 3, height: 3)),
-                                 with: .color(.blue))
+                                 with: .foreground)
                 }
                 points.removeAll(keepingCapacity: true)
             }

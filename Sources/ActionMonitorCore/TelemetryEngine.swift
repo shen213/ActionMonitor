@@ -38,7 +38,7 @@ public actor TelemetryEngine {
 
     init(readMemory: @escaping @Sendable () -> MemoryUsageReading?) {
         self.readMemory = readMemory
-        topology = TopologyProvider.read()
+        topology = TopologyProvider.current
     }
 
     public func resetBaseline() {

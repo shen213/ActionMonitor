@@ -5,13 +5,16 @@ func registryProperty(_ service: io_registry_entry_t, _ key: String) -> Any? {
     IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
 }
 
+func positiveSysctlInt(_ key: String) -> Int? {
+    var value: Int32 = 0
+    var size = MemoryLayout.size(ofValue: value)
+    guard sysctlbyname(key, &value, &size, nil, 0) == 0, size == MemoryLayout<Int32>.size,
+          value > 0 else { return nil }
+    return Int(value)
+}
+
 public enum TopologyProvider {
-    private static func integer(_ key: String) -> Int? {
-        var value: Int32 = 0
-        var size = MemoryLayout.size(ofValue: value)
-        guard sysctlbyname(key, &value, &size, nil, 0) == 0, value > 0 else { return nil }
-        return Int(value)
-    }
+    static let current = read()
 
     private static func string(_ key: String) -> String? {
         var size = 0
@@ -51,18 +54,18 @@ public enum TopologyProvider {
     }
 
     public static func read() -> HardwareTopology {
-        let count = integer("hw.logicalcpu") ?? ProcessInfo.processInfo.processorCount
-        let levelCount = integer("hw.nperflevels") ?? 0
+        let count = positiveSysctlInt("hw.logicalcpu") ?? ProcessInfo.processInfo.processorCount
+        let levelCount = positiveSysctlInt("hw.nperflevels") ?? 0
         let levels: [PerformanceLevel] = (0..<levelCount).compactMap { index in
             let prefix = "hw.perflevel\(index)."
-            guard let name = string(prefix + "name"), let physical = integer(prefix + "physicalcpu"),
-                  let logical = integer(prefix + "logicalcpu") else { return nil }
+            guard let name = string(prefix + "name"), let physical = positiveSysctlInt(prefix + "physicalcpu"),
+                  let logical = positiveSysctlInt(prefix + "logicalcpu") else { return nil }
             return PerformanceLevel(name: name, physicalCores: physical, logicalCPUs: logical)
         }
         let groups = levels.count == levelCount && levelCount == 2
             ? verifiedGroups(count: count, levels: levels, nodes: deviceTreeCPUs()) : nil
         return HardwareTopology(chip: string("machdep.cpu.brand_string") ?? "Unknown CPU",
-            model: string("hw.model"), physicalCores: integer("hw.physicalcpu"),
+            model: string("hw.model"), physicalCores: positiveSysctlInt("hw.physicalcpu"),
             logicalCPUs: count, levels: levels, groups: groups)
     }
 }

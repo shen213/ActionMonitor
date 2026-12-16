@@ -3,12 +3,14 @@ import CHardwareBridge
 
 public struct MemoryUsageReading: Sendable {
     public let totalBytes, usedBytes, appBytes, wiredBytes, compressedBytes: UInt64
+    public let pressureLevel: Int?
     public var availableBytes: UInt64 { totalBytes - usedBytes }
     public var usagePercent: Double { totalBytes == 0 ? 0 : 100 * (Double(usedBytes) / Double(totalBytes)) }
 
     init(totalBytes: UInt64, internalPages: UInt32, purgeable: UInt32, wired: UInt32,
-         compressed: UInt32, pageSize: UInt32) {
+         compressed: UInt32, pageSize: UInt32, pressureLevel: Int? = nil) {
         self.totalBytes = totalBytes
+        self.pressureLevel = pressureLevel
         let appPages = internalPages - min(internalPages, purgeable)
         appBytes = UInt64(appPages) * UInt64(pageSize)
         wiredBytes = UInt64(wired) * UInt64(pageSize)
@@ -21,7 +23,7 @@ public struct MemoryUsageReading: Sendable {
 }
 
 public enum MemoryUsageSampler {
-    private static let totalBytes: UInt64? = {
+    static let totalBytes: UInt64? = {
         var total: UInt64 = 0
         var size = MemoryLayout.size(ofValue: total)
         guard sysctlbyname("hw.memsize", &total, &size, nil, 0) == 0, total > 0 else { return nil }
@@ -43,6 +45,7 @@ public enum MemoryUsageSampler {
         guard result == KERN_SUCCESS, count == capacity else { return nil }
         return MemoryUsageReading(totalBytes: totalBytes, internalPages: stats.internal_page_count,
             purgeable: stats.purgeable_count, wired: stats.wire_count,
-            compressed: stats.compressor_page_count, pageSize: pageSize)
+            compressed: stats.compressor_page_count, pageSize: pageSize,
+            pressureLevel: positiveSysctlInt("kern.memorystatus_vm_pressure_level"))
     }
 }
